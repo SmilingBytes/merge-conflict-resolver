@@ -88,6 +88,7 @@ file_picker            = ["f"]  # Choose a conflicted file
 # View
 toggle_theme           = ["ctrl-t"]  # Switch to the next theme
 toggle_layout          = ["v"]  # Switch between column and stacked layout
+toggle_blame           = ["g b"]  # Show who last changed the cursor row on each side, and when
 grow_center            = ["+"]  # Widen the result pane
 shrink_center          = ["-"]  # Narrow the result pane
 reset_layout           = ["="]  # Restore the configured pane sizes

@@ -171,10 +171,20 @@ list inside the app.
 | `] f` `[ f`, `f` | next / previous file, file picker |
 | `ctrl-t` | switch theme |
 | `v` | columns ↔ stacked layout |
+| `g b` | show / hide the blame tooltip (both sides of the cursor row) |
 | `+` `-` `=` | widen / narrow the result pane, reset the layout |
 | `?`, `q` | help, quit |
 
 The mouse works too: click to place the cursor, wheel to scroll.
+
+### Blame
+
+`g b` opens a tooltip under the cursor row that names, for **both** the
+source and the target line on that row, the commit that last changed it:
+short hash, author, date (with how long ago) and the commit summary. Source
+lines are blamed in the incoming commit, target lines in `HEAD`; a side with
+no line on that row says so. The tooltip follows the cursor as you move.
+Press `g b` again to hide it; rebind it with `toggle_blame` under `[keys]`.
 
 ### Combining Lines From Both Sides
 
@@ -224,6 +234,7 @@ auto_stage = false          # do not `git add` resolved files
 take_source = "<"           # replaces the default binding of that action
 take_target = ">"
 save = ["w", "ctrl-s", "f2"]
+toggle_blame = "ctrl-g"     # show / hide the blame tooltip
 goto_top = "g g"            # multi-key sequences
 toggle_theme = []           # unbind
 
@@ -269,7 +280,7 @@ src/
     history.rs   undo / redo (mementos of hunk state)
   git/       where inputs come from and results go: the MergeBackend trait,
              implemented for a repository (via the git CLI) and for plain files;
-             saved progress; blame parsing (not shown in the interface at present)
+             saved progress; line blame
   syntax.rs  tree-sitter highlighting into theme-independent tokens
   config/    config file, keymap (multi-key sequences), themes
   action.rs  the commands a key can trigger

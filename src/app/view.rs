@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use crate::core::{HunkKind, MergeSession, Origin, Side};
+use crate::core::{HunkKind, LineRef, MergeSession, Origin, Side};
 use crate::syntax::{self, Highlighted, Language};
 
 /// One of the three panes, left to right.
@@ -236,36 +236,47 @@ impl FileView {
         }
     }
 
+    /// The side file line (0-based, whole file) that a pane shows at
+    /// `offset` in `hunk`. A result line maps to the line it was taken
+    /// from; padding and hand-edited text map to nothing.
+    pub fn file_line(&self, pane: Pane, hunk: usize, offset: usize) -> Option<LineRef> {
+        let (side, index) = match pane.side() {
+            Some(side) => (side, offset),
+            None => match self.session.result_line(hunk, offset)?.origin {
+                Origin::Unchanged => (Side::Target, offset),
+                Origin::Line(line) => (line.side, line.index),
+                Origin::Custom => return None,
+            },
+        };
+        let h = self.session.hunk(hunk);
+        let range = match side {
+            Side::Source => &h.source,
+            Side::Target => &h.target,
+        };
+        (index < range.len()).then(|| LineRef {
+            side,
+            index: range.start + index,
+        })
+    }
+
     /// Syntax tokens of the line a pane shows at `offset` in `hunk`.
     pub fn syntax_at(&self, pane: Pane, hunk: usize, offset: usize) -> &[syntax::Span] {
-        let h = self.session.hunk(hunk);
-        let of_side = |side: Side, index: usize| {
-            let (range, slot) = match side {
-                Side::Source => (&h.source, 0),
-                Side::Target => (&h.target, 1),
+        if let Some(line) = self.file_line(pane, hunk, offset) {
+            let slot = match line.side {
+                Side::Source => 0,
+                Side::Target => 1,
             };
-            match &self.syntax[slot] {
-                Some(highlighted) if index < range.len() => highlighted.line(range.start + index),
-                _ => &[],
-            }
-        };
-        match pane.side() {
-            Some(side) => of_side(side, offset),
-            // A result line is colored like the line it was taken from.
-            None => match self
-                .session
-                .result_line(hunk, offset)
-                .map(|line| line.origin)
-            {
-                Some(Origin::Unchanged) => of_side(Side::Target, offset),
-                Some(Origin::Line(line)) => of_side(line.side, line.index),
-                Some(Origin::Custom) => self
-                    .custom_syntax
-                    .get(&hunk)
-                    .map_or(&[], |(_, highlighted)| highlighted.line(offset)),
-                None => &[],
-            },
+            return self.syntax[slot]
+                .as_ref()
+                .map_or(&[], |highlighted| highlighted.line(line.index));
         }
+        if pane == Pane::Result && self.session.is_custom(hunk) {
+            return self
+                .custom_syntax
+                .get(&hunk)
+                .map_or(&[], |(_, highlighted)| highlighted.line(offset));
+        }
+        &[]
     }
 
     /// Adjust scrolling so the cursor is inside the viewport with a margin.
