@@ -1,0 +1,106 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: tag must match Cargo.toml version
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml || { echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version"; exit 1; }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      # musl = fully static binary, runs on any Linux distro (tree-sitter grammars compile C, so musl-gcc is needed)
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: package
+        shell: bash
+        run: |
+          cd target/${{ matrix.target }}/release
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            cp ../../../LICENSE . && 7z a ../../../mcr-${{ matrix.target }}.zip mcr.exe LICENSE
+          else
+            cp ../../../LICENSE . && tar czf ../../../mcr-${{ matrix.target }}.tar.gz mcr LICENSE
+          fi
+      - if: contains(matrix.target, 'linux')
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+      - if: contains(matrix.target, 'linux')
+        run: cargo deb --no-build --target ${{ matrix.target }} --output mcr-${{ matrix.target }}.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcr-${{ matrix.target }}
+          path: mcr-${{ matrix.target }}.*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum * > SHA256SUMS
+      - name: create release
+        run: |
+          # notes = this version's section of docs/CHANGELOG.md; auto-generated from PRs if there is none
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## \[/{p = index($0, "[" v "]")} p && !/^## \[/' docs/CHANGELOG.md > notes.md
+          if [ -s notes.md ]; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
+          gh release create "$GITHUB_REF_NAME" dist/* install.sh install.ps1 "${notes[@]}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  aur:
+    needs: release
+    # off until the AUR account exists; turn on with repo variable AUR_ENABLED=true (see docs/RELEASING.md)
+    if: vars.AUR_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: set version and checksums
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          base="https://github.com/$GITHUB_REPOSITORY"
+          sed -i "s/^pkgver=.*/pkgver=$v/" packaging/aur/*/PKGBUILD
+          for a in x86_64 aarch64; do
+            sum=$(curl -fsSL "$base/releases/download/$GITHUB_REF_NAME/mcr-$a-unknown-linux-musl.tar.gz" | sha256sum | cut -d' ' -f1)
+            sed -i "s/^sha256sums_$a=.*/sha256sums_$a=('$sum')/" packaging/aur/mcr-bin/PKGBUILD
+          done
+          sum=$(curl -fsSL "$base/archive/$GITHUB_REF_NAME.tar.gz" | sha256sum | cut -d' ' -f1)
+          sed -i "s/^sha256sums=.*/sha256sums=('$sum')/" packaging/aur/mcr/PKGBUILD
+      - uses: KSXGitHub/github-actions-deploy-aur@v4
+        with:
+          pkgname: mcr-bin
+          pkgbuild: packaging/aur/mcr-bin/PKGBUILD
+          commit_username: ${{ github.repository_owner }}
+          commit_email: 14099873+SmilingBytes@users.noreply.github.com
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: "Update to ${{ github.ref_name }}"
+      - uses: KSXGitHub/github-actions-deploy-aur@v4
+        with:
+          pkgname: mcr
+          pkgbuild: packaging/aur/mcr/PKGBUILD
+          commit_username: ${{ github.repository_owner }}
+          commit_email: 14099873+SmilingBytes@users.noreply.github.com
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: "Update to ${{ github.ref_name }}"

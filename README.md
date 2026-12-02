@@ -9,8 +9,31 @@ sides, and undo anything — with editor-grade syntax highlighting throughout.
 
 ## Install
 
+Prebuilt binaries need no Rust toolchain or other libraries — only `git` on `$PATH`.
+
 ```sh
-cargo install --path .        # installs the `mcr` binary (Rust 1.82+, git on $PATH)
+# Linux / macOS (installs to ~/.local/bin; override with MCR_INSTALL_DIR)
+curl -fsSL https://raw.githubusercontent.com/SmilingBytes/merge-conflict-resolver/main/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/SmilingBytes/merge-conflict-resolver/main/install.ps1 | iex
+```
+
+```sh
+# mise (any OS)
+mise use -g github:SmilingBytes/merge-conflict-resolver
+
+# Debian / Ubuntu (use aarch64 instead of x86_64 on ARM)
+curl -fsSLO https://github.com/SmilingBytes/merge-conflict-resolver/releases/latest/download/mcr-x86_64-unknown-linux-musl.deb
+sudo apt install ./mcr-x86_64-unknown-linux-musl.deb
+```
+
+Or download an archive from [Releases](https://github.com/SmilingBytes/merge-conflict-resolver/releases), or build from source:
+
+```sh
+cargo install --path .        # Rust 1.82+
 ```
 
 ## Usage
@@ -310,6 +333,8 @@ The integration tests build real repositories in temporary directories
 (merge, rebase, add/add, delete/modify, odd file names) and drive the app
 with key events against an in-memory terminal.
 
+Releasing a new version: see [docs/RELEASING.md](docs/RELEASING.md).
+
 The screenshots in `docs/` are captures of the real program on a 150×40
 terminal with JetBrainsMono Nerd Font.
 
@@ -322,3 +347,7 @@ terminal with JetBrainsMono Nerd Font.
 * Free-form editing happens in `$EDITOR`, one hunk at a time.
 * `theme = "auto"` relies on `$COLORFGBG`; without it, dark is assumed.
 * The default icons need a Nerd Font; see `ui.icons`.
+
+## License
+
+[MIT](LICENSE)
