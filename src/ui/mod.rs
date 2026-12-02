@@ -530,14 +530,12 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App, p: &Palette, symbols: &S
         if !text.is_empty() {
             right.push(Span::styled(format!("{text}   "), on_bar(color)));
         }
-        // Progress of this file: resolved conflicts out of all conflicts;
-        // hunks git merged on its own were never in question.
-        let stats = view.session.stats();
-        let resolved = stats.conflicts.saturating_sub(stats.open);
+        // Hunks git merged on its own were never in question: count conflicts.
+        let (resolved, total) = app.progress();
         let filled = (resolved * BAR_WIDTH)
-            .checked_div(stats.conflicts)
+            .checked_div(total)
             .unwrap_or(BAR_WIDTH);
-        let done = stats.open == 0;
+        let done = resolved == total;
         right.push(Span::styled(
             symbols.progress.repeat(filled),
             on_bar(theme.accepted),
@@ -547,7 +545,7 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App, p: &Palette, symbols: &S
             on_bar(theme.border),
         ));
         right.push(Span::styled(
-            format!("  {resolved}/{} conflicts ", stats.conflicts),
+            format!("  {resolved}/{total} conflicts "),
             on_bar(if done { theme.accepted } else { theme.fg }).add_modifier(bold),
         ));
     }

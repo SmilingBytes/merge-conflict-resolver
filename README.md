@@ -136,7 +136,8 @@ Backgrounds are soft tints: orange for conflicts, green / teal / red for
 lines added / changed / removed relative to the common ancestor, cyan and
 purple in the result for lines that came from the source and target branch.
 Above the panes, the title bar shows the merge and a progress bar of the
-conflicts resolved in this file (hunks git merged on its own are not counted). When more than one file conflicts, a sidebar
+conflicts resolved across every conflicted file (`ui.progress = "file"`
+counts only the open one; hunks git merged on its own are not counted). When more than one file conflicts, a sidebar
 on the left lists them as a directory tree with the number of hunks still
 open in each (`✓` once saved fully resolved, `~` resolved but not saved);
 `ctrl-e` hides it, and a tab row takes its place. `f` moves into the tree:

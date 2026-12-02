@@ -340,7 +340,7 @@ fn the_screen_shows_all_three_panes_and_the_resolution_state() {
         "two from feature",
         "two from main",
         "? unresolved · 3 lines pending",
-        "0/1 conflicts",
+        "0/2 conflicts",
         "FILES  0/2 resolved",
         "? file.txt         1",
         "? other.txt",
@@ -351,7 +351,7 @@ fn the_screen_shows_all_three_panes_and_the_resolution_state() {
     press(&mut app, "s");
     let text = screen(&mut app);
     assert!(
-        text.contains("1/1 conflicts")
+        text.contains("1/2 conflicts")
             && text.contains("unsaved")
             && text.contains("~ file.txt")
             && text.contains("FILES  1/2 resolved"),
@@ -887,7 +887,7 @@ fn resolved_files_and_manual_edits_are_resumed_too() {
     drop(app);
     let mut app = self::app(&repo);
     assert!(app.all_resolved(), "both files are known to be resolved");
-    assert!(screen(&mut app).contains("1/1 conflicts"));
+    assert!(screen(&mut app).contains("2/2 conflicts"));
 
     // Changing a resolved file's mind hands the conflict back to git.
     press(&mut app, "r w");
@@ -1018,4 +1018,21 @@ fn blame_key_is_configurable() {
     assert!(!app.blame);
     press(&mut app, "ctrl-g");
     assert!(app.blame);
+}
+
+#[test]
+fn progress_counts_conflicts_of_every_file_or_only_the_open_one() {
+    let repo = TestRepo::conflicted();
+    let mut app = app(&repo);
+    press(&mut app, "s");
+    assert_eq!(
+        app.progress(),
+        (1, 2),
+        "other.txt is counted before it is opened"
+    );
+
+    let config = Config::from_toml("[ui]\nprogress = \"file\"").unwrap();
+    let mut app = app_with(&repo, config);
+    press(&mut app, "s");
+    assert_eq!(app.progress(), (1, 1));
 }

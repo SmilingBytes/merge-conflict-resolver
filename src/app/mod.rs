@@ -14,10 +14,12 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{Position, Rect};
 
 use crate::action::Action;
-use crate::config::{ColorDepth, Config, Key, LayoutMode, Lookup, Theme};
+use crate::config::{ColorDepth, Config, Key, LayoutMode, Lookup, ProgressScope, Theme};
 use crate::core::text::split_lines;
-use crate::core::{LineRef, MergeSession, Op, OpError, Origin, Side, Snapshot};
-use crate::git::{Blame, CommitInfo, ConflictEntry, MergeContext, SharedBackend};
+use crate::core::{LineRef, MergeSession, Op, OpError, Origin, Side, Snapshot, Stats};
+use crate::git::{
+    Blame, CommitInfo, ConflictEntry, GitResult, MergeBackend, MergeContext, SharedBackend,
+};
 use crate::syntax::Language;
 
 pub use tree::TreeRow;
@@ -81,6 +83,8 @@ pub struct FileSlot {
     pub view: Option<FileView>,
     /// Source and target blame, fetched the first time blame is shown.
     pub blame: Option<[Option<Blame>; 2]>,
+    /// Hunk counts as of startup, for files not opened yet.
+    pub stats: Option<Stats>,
 }
 
 const RATIO_SCALE: u16 = 10;
@@ -123,10 +127,15 @@ impl App {
         let file_tree = config.ui.file_tree && entries.len() > 1;
         let mut app = App {
             context: backend.context(),
-            backend,
             files: entries
                 .into_iter()
                 .map(|entry| FileSlot {
+                    stats: entry
+                        .unsupported
+                        .is_none()
+                        .then(|| load_session(backend.as_ref(), &entry.path).ok())
+                        .flatten()
+                        .map(|(session, _)| session.stats()),
                     entry,
                     view: None,
                     blame: None,
@@ -148,6 +157,7 @@ impl App {
             layout: config.ui.layout,
             ratio: config.ui.panel_ratio.map(|r| r * RATIO_SCALE),
             blame: false,
+            backend,
             config,
         };
         app.open_file(first);
@@ -190,6 +200,23 @@ impl App {
     /// The conflicted files laid out as a directory tree.
     pub fn tree(&self) -> Vec<TreeRow> {
         tree::build(self.files.iter().map(|f| f.entry.path.as_str()))
+    }
+
+    /// Resolved and total conflicts in the scope `ui.progress` names.
+    pub fn progress(&self) -> (usize, usize) {
+        let files: Vec<&FileSlot> = match self.config.ui.progress {
+            ProgressScope::Repo => self.files.iter().collect(),
+            ProgressScope::File => vec![&self.files[self.current]],
+        };
+        files
+            .into_iter()
+            .filter_map(|f| f.view.as_ref().map(|v| v.session.stats()).or(f.stats))
+            .fold((0, 0), |(resolved, total), s| {
+                (
+                    resolved + s.conflicts.saturating_sub(s.open),
+                    total + s.conflicts,
+                )
+            })
     }
 
     pub fn current_path(&self) -> &str {
@@ -255,34 +282,17 @@ impl App {
         }
         if slot.view.is_none() {
             let path = slot.entry.path.clone();
-            match self.backend.load(&path) {
-                Ok(input) => {
+            match load_session(self.backend.as_ref(), &path) {
+                Ok((session, saved)) => {
                     let language = self
                         .config
                         .ui
                         .syntax
                         .then(|| Language::from_path(&path))
                         .flatten();
-                    // Pick up where the last save left off — but only if
-                    // that save still describes reality: the progress must
-                    // belong to these inputs, and the file on disk must be
-                    // exactly what it produced.
-                    let saved = self
-                        .backend
-                        .load_progress(&path)
-                        .and_then(|text| Snapshot::from_toml(&text));
-                    let mut session = MergeSession::new(input.clone());
-                    let resumed = saved.as_ref().is_some_and(|snapshot| {
-                        session.restore(snapshot)
-                            && self.backend.current_content(&path).as_deref()
-                                == Some(session.output().text.as_str())
-                    });
-                    if !resumed {
-                        session = MergeSession::new(input);
-                    }
                     let mut view = FileView::with_language(session, language);
-                    if resumed {
-                        if let Some(hunk) = saved.and_then(|snapshot| snapshot.cursor_hunk()) {
+                    if let Some(saved) = saved {
+                        if let Some(hunk) = saved.cursor_hunk() {
                             view.goto_hunk(hunk);
                         }
                         let unresolved = view.session.stats().open;
@@ -942,6 +952,29 @@ impl App {
         }
         dirty.into_iter().all(|index| self.save(index))
     }
+}
+
+/// A file's merge session, picking up where the last save left off — but
+/// only if that save still describes reality: the progress must belong to
+/// these inputs, and the file on disk must be exactly what it produced.
+/// The snapshot is returned when the session was resumed from it.
+fn load_session(
+    backend: &dyn MergeBackend,
+    path: &str,
+) -> GitResult<(MergeSession, Option<Snapshot>)> {
+    let input = backend.load(path)?;
+    let saved = backend
+        .load_progress(path)
+        .and_then(|text| Snapshot::from_toml(&text));
+    let mut session = MergeSession::new(input.clone());
+    let resumed = saved.as_ref().is_some_and(|snapshot| {
+        session.restore(snapshot)
+            && backend.current_content(path).as_deref() == Some(session.output().text.as_str())
+    });
+    if !resumed {
+        return Ok((MergeSession::new(input), None));
+    }
+    Ok((session, saved))
 }
 
 fn describe_save(save: SaveInfo) -> String {

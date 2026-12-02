@@ -22,6 +22,8 @@ italic = true
 minimap = false
 # Sidebar listing the conflicted files as a tree (when there is more than one).
 file_tree = true
+# Progress bar in the title: conflicts of every file ("repo") or the open one ("file").
+progress = "repo"
 mouse = true
 # "nerd" (Nerd Font icons), "unicode" (plain symbols) or "ascii".
 icons = "nerd"
