@@ -20,7 +20,7 @@ jobs:
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: tag must match Cargo.toml version
         shell: bash
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml || { echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version"; exit 1; }
@@ -46,7 +46,7 @@ jobs:
           tool: cargo-deb
       - if: contains(matrix.target, 'linux')
         run: cargo deb --no-build --target ${{ matrix.target }} --output mcr-${{ matrix.target }}.deb
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mcr-${{ matrix.target }}
           path: mcr-${{ matrix.target }}.*
@@ -55,8 +55,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -76,7 +76,7 @@ jobs:
     if: vars.AUR_ENABLED == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: set version and checksums
         run: |
           v=${GITHUB_REF_NAME#v}
