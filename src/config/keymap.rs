@@ -226,6 +226,7 @@ const DEFAULTS: &[(Action, &[&str])] = &[
     (Action::PrevFile, &["[ f"]),
     (Action::FilePicker, &["f"]),
     (Action::ToggleTheme, &["ctrl-t"]),
+    (Action::ToggleFileTree, &["ctrl-e"]),
     (Action::ToggleLayout, &["v"]),
     (Action::ToggleBlame, &["g b"]),
     (Action::GrowCenter, &["+"]),

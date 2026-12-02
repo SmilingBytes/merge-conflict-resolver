@@ -20,6 +20,10 @@ syntax = true
 italic = true
 # Overview column marking where changes and open conflicts are.
 minimap = false
+# Sidebar listing the conflicted files as a tree (when there is more than one).
+file_tree = true
+# Progress bar in the title: conflicts of every file ("repo") or the open one ("file").
+progress = "repo"
 mouse = true
 # "nerd" (Nerd Font icons), "unicode" (plain symbols) or "ascii".
 icons = "nerd"
@@ -87,6 +91,7 @@ file_picker            = ["f"]  # Choose a conflicted file
 
 # View
 toggle_theme           = ["ctrl-t"]  # Switch to the next theme
+toggle_file_tree       = ["ctrl-e"]  # Show or hide the file tree
 toggle_layout          = ["v"]  # Switch between column and stacked layout
 toggle_blame           = ["g b"]  # Show who last changed the cursor row on each side, and when
 grow_center            = ["+"]  # Widen the result pane

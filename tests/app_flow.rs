@@ -340,9 +340,10 @@ fn the_screen_shows_all_three_panes_and_the_resolution_state() {
         "two from feature",
         "two from main",
         "? unresolved · 3 lines pending",
-        "2/3 hunks",
-        "file.txt  1",
-        "other.txt ?",
+        "0/2 conflicts",
+        "FILES  0/2 resolved",
+        "? file.txt         1",
+        "? other.txt",
         "Hunk 2/3 · conflict · 3 lines pending",
     ] {
         assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
@@ -350,12 +351,50 @@ fn the_screen_shows_all_three_panes_and_the_resolution_state() {
     press(&mut app, "s");
     let text = screen(&mut app);
     assert!(
-        text.contains("3/3 hunks") && text.contains("unsaved") && text.contains("file.txt ✓"),
+        text.contains("1/2 conflicts")
+            && text.contains("unsaved")
+            && text.contains("~ file.txt")
+            && text.contains("FILES  1/2 resolved"),
         "{text}"
     );
     assert!(text.contains("◀"), "result lines show their origin");
     press(&mut app, "w");
-    assert!(screen(&mut app).contains("saved · staged"));
+    let text = screen(&mut app);
+    assert!(text.contains("saved · staged") && text.contains("✓ file.txt"));
+    assert!(text.contains("FILES  1/2 resolved"), "{text}");
+}
+
+#[test]
+fn the_file_tree_picks_files_by_key_and_mouse_and_can_be_hidden() {
+    let repo = TestRepo::conflicted();
+    let mut app = app(&repo);
+    assert!(app.file_tree, "shown when more than one file conflicts");
+
+    // `f` moves the selection into the tree instead of opening a popup.
+    press(&mut app, "f j");
+    let text = screen(&mut app);
+    assert!(!text.contains("Conflicted files"), "{text}");
+    press(&mut app, "enter");
+    assert_eq!(app.current_path(), "other.txt");
+
+    // Clicking a file row opens it; rows are: file.txt, other.txt.
+    let tree = app.geometry.tree;
+    assert!(tree.width > 0);
+    app.on_event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: tree.x + 4,
+        row: tree.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.current_path(), "file.txt");
+
+    press(&mut app, "ctrl-e");
+    let text = screen(&mut app);
+    assert!(
+        !text.contains("FILES") && app.geometry.tree.width == 0,
+        "{text}"
+    );
+    assert_eq!(app.geometry.panes[0].x, 0, "the panes take the room back");
 }
 
 #[test]
@@ -435,7 +474,8 @@ fn help_and_file_picker_popups() {
     press(&mut app, "j j esc");
     assert_eq!(app.mode, Mode::Normal);
 
-    press(&mut app, "f");
+    // Without the tree, the picker is a popup.
+    press(&mut app, "ctrl-e f");
     let text = screen(&mut app);
     assert!(
         text.contains("Conflicted files") && text.contains("other.txt"),
@@ -582,8 +622,9 @@ fn panes_are_borderless_and_only_the_focused_header_is_underlined_in_color() {
     let buffer = terminal.backend().buffer();
     let [source, result, target] = app.geometry.panes;
 
-    // Title, tabs, header and rule sit above the text; nothing frames it.
-    assert_eq!((source.x, source.y), (0, 4));
+    // Title, header and rule sit above the text; nothing frames it. The
+    // file tree takes the left edge and the place of the tabs.
+    assert_eq!((source.x, source.y), (24, 3));
     assert_eq!(result.bottom(), 39, "text runs down to the status bar");
     assert_eq!(
         source.right() + 1,
@@ -831,7 +872,7 @@ fn resolved_files_and_manual_edits_are_resumed_too() {
     // The file that still needs work comes first; the finished one is listed.
     assert_eq!(app.current_path(), "other.txt");
     let text = screen(&mut app);
-    assert!(text.contains("file.txt ✓"), "{text}");
+    assert!(text.contains("✓ file.txt"), "{text}");
     assert!(!app.all_resolved());
 
     press(&mut app, "[ f");
@@ -846,7 +887,7 @@ fn resolved_files_and_manual_edits_are_resumed_too() {
     drop(app);
     let mut app = self::app(&repo);
     assert!(app.all_resolved(), "both files are known to be resolved");
-    assert!(screen(&mut app).contains("3/3 hunks") || screen(&mut app).contains("1/1 hunks"));
+    assert!(screen(&mut app).contains("2/2 conflicts"));
 
     // Changing a resolved file's mind hands the conflict back to git.
     press(&mut app, "r w");
@@ -977,4 +1018,21 @@ fn blame_key_is_configurable() {
     assert!(!app.blame);
     press(&mut app, "ctrl-g");
     assert!(app.blame);
+}
+
+#[test]
+fn progress_counts_conflicts_of_every_file_or_only_the_open_one() {
+    let repo = TestRepo::conflicted();
+    let mut app = app(&repo);
+    press(&mut app, "s");
+    assert_eq!(
+        app.progress(),
+        (1, 2),
+        "other.txt is counted before it is opened"
+    );
+
+    let config = Config::from_toml("[ui]\nprogress = \"file\"").unwrap();
+    let mut app = app_with(&repo, config);
+    press(&mut app, "s");
+    assert_eq!(app.progress(), (1, 1));
 }

@@ -82,6 +82,7 @@ actions! {
     }
     "View" {
         ToggleTheme => "toggle_theme", "Switch to the next theme";
+        ToggleFileTree => "toggle_file_tree", "Show or hide the file tree";
         ToggleLayout => "toggle_layout", "Switch between column and stacked layout";
         ToggleBlame => "toggle_blame", "Show who last changed the cursor row on each side, and when";
         GrowCenter => "grow_center", "Widen the result pane";

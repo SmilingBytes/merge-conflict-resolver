@@ -9,9 +9,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
 use ratatui::Frame;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::action::Action;
-use crate::app::{App, FileView, Geometry, Level, Mode, Pane};
+use crate::app::{App, FileSlot, FileView, Geometry, Level, Mode, Pane, TreeRow};
 use crate::config::keymap::format_sequence;
 use crate::config::{ColorDepth, IconSet, LayoutMode, Rgb, Theme};
 use crate::core::{HunkKind, HunkStatus};
@@ -70,6 +71,7 @@ pub struct Symbols {
     pub branch: &'static str,
     pub merge: &'static str,
     pub file: &'static str,
+    pub folder: &'static str,
     pub keys: &'static str,
     pub info: &'static str,
     pub success: &'static str,
@@ -102,6 +104,7 @@ impl Symbols {
         branch: "\u{e0a0}",
         merge: "\u{f419}",
         file: "\u{f15c}",
+        folder: "\u{f07c}",
         keys: "\u{f11c}",
         info: "\u{f05a}",
         success: "\u{f058}",
@@ -132,6 +135,7 @@ impl Symbols {
         branch: "",
         merge: "",
         file: "",
+        folder: "▾",
         keys: "",
         info: "",
         success: "✓",
@@ -158,6 +162,7 @@ impl Symbols {
         progress: "=",
         success: "+",
         error: "x",
+        folder: "",
         ..Symbols::UNICODE
     };
 
@@ -213,13 +218,23 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let symbols = Symbols::for_config(app.config.ui.icons);
     frame.buffer_mut().set_style(area, palette.base());
 
+    // The tree replaces the tabs; a narrow terminal keeps its width for text.
+    let show_tree = app.file_tree && area.width >= TREE_MIN_SCREEN;
     let [title, tabs, body, status] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(u16::from(!show_tree)),
         Constraint::Min(PANE_HEADER + 1),
         Constraint::Length(1),
     ])
     .areas(area);
+    let tree = app.tree();
+    let tree_width = if show_tree {
+        tree_width(&tree, area.width)
+    } else {
+        0
+    };
+    let [sidebar, body] =
+        Layout::horizontal([Constraint::Length(tree_width), Constraint::Min(0)]).areas(body);
 
     let minimap_width = u16::from(app.config.ui.minimap);
     let [body, minimap] =
@@ -233,9 +248,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_pane_header(frame, outer[pane.index()], app, pane, &palette, symbols);
     }
     let height = inner.iter().map(|r| r.height).min().unwrap_or(0) as usize;
+    let (tree_list, tree_scroll) = if show_tree {
+        draw_file_tree(frame, sidebar, app, &tree, &palette, symbols)
+    } else {
+        (Rect::default(), 0)
+    };
     app.geometry = Geometry {
         panes: inner,
         height,
+        tree: tree_list,
+        tree_scroll,
     };
     let scrolloff = app.config.ui.scrolloff as usize;
     if let Some(view) = app.files[app.current].view.as_mut() {
@@ -286,7 +308,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     draw_title(frame, title, app, &palette, symbols);
-    draw_tabs(frame, tabs, app, &palette, symbols);
+    if !show_tree {
+        draw_tabs(frame, tabs, app, &palette, symbols);
+    }
     draw_status(frame, status, app, &palette, symbols);
     if app.mode == Mode::Normal {
         draw_blame(frame, body, app, &palette, symbols);
@@ -295,6 +319,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     match app.mode {
         Mode::Normal => {}
         Mode::Help { scroll } => draw_help(frame, area, app, &palette, symbols, scroll),
+        // With the tree on screen the selection is shown there.
+        Mode::Files { .. } if show_tree => {}
         Mode::Files { selected } => draw_files(frame, area, app, &palette, symbols, selected),
         Mode::ConfirmQuit => draw_confirm(frame, area, app, &palette, symbols),
     }
@@ -504,13 +530,12 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App, p: &Palette, symbols: &S
         if !text.is_empty() {
             right.push(Span::styled(format!("{text}   "), on_bar(color)));
         }
-        // Progress of this file: resolved hunks out of all changed hunks.
-        let stats = view.session.stats();
-        let resolved = stats.changes - stats.open;
+        // Hunks git merged on its own were never in question: count conflicts.
+        let (resolved, total) = app.progress();
         let filled = (resolved * BAR_WIDTH)
-            .checked_div(stats.changes)
+            .checked_div(total)
             .unwrap_or(BAR_WIDTH);
-        let done = stats.open == 0;
+        let done = resolved == total;
         right.push(Span::styled(
             symbols.progress.repeat(filled),
             on_bar(theme.accepted),
@@ -520,7 +545,7 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App, p: &Palette, symbols: &S
             on_bar(theme.border),
         ));
         right.push(Span::styled(
-            format!("  {resolved}/{} hunks ", stats.changes),
+            format!("  {resolved}/{total} conflicts "),
             on_bar(if done { theme.accepted } else { theme.fg }).add_modifier(bold),
         ));
     }
@@ -952,6 +977,221 @@ fn draw_help(
     );
 }
 
+/// A file's status glyph, its color and a short note on where it stands.
+fn file_state(file: &FileSlot, theme: &Theme, symbols: &Symbols) -> (&'static str, Rgb, String) {
+    match (&file.entry.unsupported, &file.view) {
+        (Some(reason), _) => (symbols.rejected, theme.muted, reason.clone()),
+        (None, None) if file.entry.resolved => (
+            symbols.accepted,
+            theme.accepted,
+            "resolved · saved".to_owned(),
+        ),
+        (None, None) => (
+            symbols.unresolved,
+            theme.unresolved,
+            "not opened yet".to_owned(),
+        ),
+        (None, Some(view)) => {
+            let open = view.session.stats().open;
+            let saved = !view.is_dirty() && view.last_save.is_some();
+            match (open, saved) {
+                (0, true) => (symbols.accepted, theme.accepted, "resolved · saved".into()),
+                (0, false) => (
+                    symbols.modified,
+                    theme.modified,
+                    "resolved · not saved".into(),
+                ),
+                (n, _) => (
+                    symbols.unresolved,
+                    theme.unresolved,
+                    format!("{n} unresolved"),
+                ),
+            }
+        }
+    }
+}
+
+/// Screens narrower than this hide the file tree.
+const TREE_MIN_SCREEN: u16 = 80;
+
+/// Sidebar width: enough for the longest row, within sane bounds.
+fn tree_width(rows: &[TreeRow], screen: u16) -> u16 {
+    let widest = rows
+        .iter()
+        .map(|row| match row {
+            TreeRow::Dir { depth, name } => depth * 2 + name.width() + 1,
+            TreeRow::File { depth, name, .. } => depth * 2 + name.width() + 5,
+        })
+        .max()
+        .unwrap_or(0);
+    // Marker and glyph columns, padding and the divider.
+    let wanted = (widest + 6) as u16;
+    wanted.clamp(24, 40).min(screen / 4)
+}
+
+/// The sidebar: a header like a pane's, then one row per directory and
+/// file. Returns the list area and its first row, for the mouse.
+fn draw_file_tree(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    rows: &[TreeRow],
+    p: &Palette,
+    symbols: &Symbols,
+) -> (Rect, usize) {
+    let theme = p.theme;
+    let selected = match app.mode {
+        Mode::Files { selected } => Some(selected),
+        _ => None,
+    };
+    // Text left of the divider column.
+    let area = Rect {
+        width: area.width.saturating_sub(1),
+        ..area
+    };
+    let list = Rect {
+        y: area.y + PANE_HEADER.min(area.height),
+        height: area.height.saturating_sub(PANE_HEADER),
+        ..area
+    };
+    // The same quiet divider the panes have between them.
+    for y in list.y..list.bottom() {
+        frame.buffer_mut().set_string(
+            area.right(),
+            y,
+            symbols.separator,
+            p.style(theme.surface, theme.bg),
+        );
+    }
+
+    // Files with no open hunk left, saved or not.
+    let resolved = app
+        .files
+        .iter()
+        .filter(|f| match &f.view {
+            Some(view) => view.session.stats().open == 0,
+            None => f.entry.resolved,
+        })
+        .count();
+    let header = Line::from(vec![
+        Span::styled(
+            format!(" {}FILES ", icon(symbols.folder)),
+            p.style(theme.fg, theme.bg).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" {resolved}/{} resolved", app.files.len()),
+            p.style(theme.muted, theme.bg),
+        ),
+    ]);
+    if area.height >= 1 {
+        frame.render_widget(Paragraph::new(header), Rect { height: 1, ..area });
+    }
+    if area.height >= 2 {
+        let color = if selected.is_some() {
+            theme.accent
+        } else {
+            theme.border
+        };
+        frame.buffer_mut().set_string(
+            area.x,
+            area.y + 1,
+            symbols.rule.repeat(area.width as usize),
+            p.style(color, theme.bg),
+        );
+    }
+
+    // Keep the selected (or else the open) file in view.
+    let focus = selected.unwrap_or(app.current);
+    let focus_row = rows
+        .iter()
+        .position(|row| matches!(row, TreeRow::File { index, .. } if *index == focus))
+        .unwrap_or(0);
+    let height = list.height as usize;
+    let scroll = (focus_row + 1).saturating_sub(height);
+    let width = list.width as usize;
+
+    let lines: Vec<Line> = rows
+        .iter()
+        .skip(scroll)
+        .take(height)
+        .map(|row| match row {
+            TreeRow::Dir { depth, name } => {
+                let indent = format!("  {}", "  ".repeat(*depth));
+                let room = width.saturating_sub(indent.width() + symbols.folder.width() + 2);
+                Line::from(vec![
+                    Span::raw(indent),
+                    Span::styled(icon(symbols.folder), p.style(theme.accent, theme.bg)),
+                    Span::styled(
+                        ellipsize(&format!("{name}/"), room),
+                        p.style(theme.muted, theme.bg),
+                    ),
+                ])
+            }
+            TreeRow::File { depth, index, name } => {
+                let file = &app.files[*index];
+                let current = *index == app.current;
+                let bg = if selected == Some(*index) {
+                    theme.cursor
+                } else {
+                    theme.bg
+                };
+                let (glyph, color, _) = file_state(file, theme, symbols);
+                let count = match file.view.as_ref().map(|v| v.session.stats().open) {
+                    Some(n) if n > 0 && file.entry.unsupported.is_none() => format!(" {n} "),
+                    _ => String::new(),
+                };
+                let marker = if current { symbols.bar } else { " " };
+                let indent = format!("{marker} {}", "  ".repeat(*depth));
+                let room = width.saturating_sub(indent.width() + glyph.width() + 1 + count.width());
+                let mut name_style = p.style(
+                    if file.entry.unsupported.is_some() {
+                        theme.muted
+                    } else {
+                        theme.fg
+                    },
+                    bg,
+                );
+                if current {
+                    name_style = name_style.add_modifier(Modifier::BOLD);
+                }
+                let name = ellipsize(name, room);
+                let gap = room.saturating_sub(name.width());
+                Line::from(vec![
+                    Span::styled(indent, p.style(theme.accent, bg)),
+                    Span::styled(format!("{glyph} "), p.style(color, bg)),
+                    Span::styled(name, name_style),
+                    Span::styled(" ".repeat(gap), p.style(theme.fg, bg)),
+                    Span::styled(
+                        count,
+                        p.style(theme.conflict, bg).add_modifier(Modifier::BOLD),
+                    ),
+                ])
+                .style(Style::new().bg(p.color(bg)))
+            }
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).style(p.base()), list);
+    (list, scroll)
+}
+
+/// `text` cut to `width` columns, with an ellipsis when it does not fit.
+fn ellipsize(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    for c in text.chars() {
+        if out.width() + c.width().unwrap_or(0) + 1 > width {
+            break;
+        }
+        out.push(c);
+    }
+    if width > 0 {
+        out.push('…');
+    }
+    out
+}
+
 fn draw_files(
     frame: &mut Frame,
     area: Rect,
@@ -966,36 +1206,7 @@ fn draw_files(
         .iter()
         .enumerate()
         .map(|(index, file)| {
-            let (glyph, color, note) = match (&file.entry.unsupported, &file.view) {
-                (Some(reason), _) => (symbols.rejected, theme.muted, reason.clone()),
-                (None, None) if file.entry.resolved => (
-                    symbols.accepted,
-                    theme.accepted,
-                    "resolved · saved".to_owned(),
-                ),
-                (None, None) => (
-                    symbols.unresolved,
-                    theme.unresolved,
-                    "not opened yet".to_owned(),
-                ),
-                (None, Some(view)) => {
-                    let open = view.session.stats().open;
-                    let saved = !view.is_dirty() && view.last_save.is_some();
-                    match (open, saved) {
-                        (0, true) => (symbols.accepted, theme.accepted, "resolved · saved".into()),
-                        (0, false) => (
-                            symbols.modified,
-                            theme.modified,
-                            "resolved · not saved".into(),
-                        ),
-                        (n, _) => (
-                            symbols.unresolved,
-                            theme.unresolved,
-                            format!("{n} unresolved"),
-                        ),
-                    }
-                }
-            };
+            let (glyph, color, note) = file_state(file, theme, symbols);
             let bg = if index == selected {
                 theme.cursor
             } else {

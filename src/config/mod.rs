@@ -14,6 +14,17 @@ pub use theme::{ColorDepth, ColorMode, Rgb, Theme, ThemeOverride};
 
 use crate::action::Action;
 
+/// What the title bar's progress bar counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProgressScope {
+    /// Conflicts in every conflicted file.
+    #[default]
+    Repo,
+    /// Conflicts in the open file.
+    File,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LayoutMode {
@@ -54,6 +65,9 @@ pub struct UiConfig {
     /// Set comments and control-flow keywords in italics.
     pub italic: bool,
     pub minimap: bool,
+    /// Show the conflicted files as a tree on the left.
+    pub file_tree: bool,
+    pub progress: ProgressScope,
     pub mouse: bool,
     /// Glyphs for markers and decorations.
     pub icons: IconSet,
@@ -76,6 +90,8 @@ impl Default for UiConfig {
             syntax: true,
             italic: true,
             minimap: false,
+            file_tree: true,
+            progress: ProgressScope::Repo,
             mouse: true,
             icons: IconSet::Nerd,
             tab_width: 4,
@@ -293,6 +309,10 @@ syntax = {syntax}
 italic = {italic}
 # Overview column marking where changes and open conflicts are.
 minimap = {minimap}
+# Sidebar listing the conflicted files as a tree (when there is more than one).
+file_tree = {file_tree}
+# Progress bar in the title: conflicts of every file ("repo") or the open one ("file").
+progress = "repo"
 mouse = {mouse}
 # "nerd" (Nerd Font icons), "unicode" (plain symbols) or "ascii".
 icons = "nerd"
@@ -321,6 +341,7 @@ backup = {backup}
         syntax = ui.syntax,
         italic = ui.italic,
         minimap = ui.minimap,
+        file_tree = ui.file_tree,
         mouse = ui.mouse,
         tab_width = ui.tab_width,
         scrolloff = ui.scrolloff,
