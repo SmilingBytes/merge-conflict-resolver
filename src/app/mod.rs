@@ -5,6 +5,7 @@
 //! editor, quitting) is handed back to the caller as an [`Effect`]. That
 //! keeps the whole interaction model testable without a TTY.
 
+pub mod tree;
 pub mod view;
 
 use ratatui::crossterm::event::{
@@ -19,6 +20,7 @@ use crate::core::{LineRef, MergeSession, Op, OpError, Origin, Side, Snapshot};
 use crate::git::{Blame, CommitInfo, ConflictEntry, MergeContext, SharedBackend};
 use crate::syntax::Language;
 
+pub use tree::TreeRow;
 pub use view::{FileView, Pane, RowLayout, SaveInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +70,10 @@ pub struct Geometry {
     pub panes: [Rect; 3],
     /// Rows visible in a pane.
     pub height: usize,
+    /// List area of the file tree; empty when it is hidden.
+    pub tree: Rect,
+    /// First tree row shown.
+    pub tree_scroll: usize,
 }
 
 pub struct FileSlot {
@@ -99,17 +105,22 @@ pub struct App {
     pub ratio: [u16; 3],
     /// Whether the blame bar is shown.
     pub blame: bool,
+    /// Whether the file tree sidebar is shown.
+    pub file_tree: bool,
 }
 
 impl App {
     pub fn new(backend: SharedBackend, config: Config, theme_index: usize) -> anyhow::Result<App> {
-        let entries = backend.conflicts()?;
+        let mut entries = backend.conflicts()?;
+        // The file tree lists files in this order.
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
         // Start with a file that still needs work, if there is one.
         let first = entries
             .iter()
             .position(|e| e.unsupported.is_none() && !e.resolved)
             .or_else(|| entries.iter().position(|e| e.unsupported.is_none()))
             .ok_or_else(|| anyhow::anyhow!("no conflict that can be resolved line by line"))?;
+        let file_tree = config.ui.file_tree && entries.len() > 1;
         let mut app = App {
             context: backend.context(),
             backend,
@@ -127,9 +138,11 @@ impl App {
             message: None,
             pending: Vec::new(),
             geometry: Geometry {
-                panes: [Rect::default(); 3],
                 height: 20,
+                ..Geometry::default()
             },
+            // A single file needs no tree.
+            file_tree,
             theme_index,
             depth: ColorDepth::resolve(config.ui.color),
             layout: config.ui.layout,
@@ -172,6 +185,11 @@ impl App {
                 .line(line.index)
                 .map(|c| &**c)
         }))
+    }
+
+    /// The conflicted files laid out as a directory tree.
+    pub fn tree(&self) -> Vec<TreeRow> {
+        tree::build(self.files.iter().map(|f| f.entry.path.as_str()))
     }
 
     pub fn current_path(&self) -> &str {
@@ -404,6 +422,10 @@ impl App {
                 selected: selected.saturating_sub(1),
             },
             Some(Action::GotoBottom) => Mode::Files { selected: last },
+            Some(Action::ToggleFileTree) => {
+                self.file_tree = !self.file_tree;
+                Mode::Files { selected }
+            }
             Some(Action::Cancel | Action::Quit | Action::FilePicker) => Mode::Normal,
             _ if key.code == KeyCode::Esc => Mode::Normal,
             _ => Mode::Files { selected },
@@ -429,12 +451,24 @@ impl App {
     }
 
     fn on_mouse(&mut self, mouse: MouseEvent) {
+        let position = Position::new(mouse.column, mouse.row);
+        let tree = self.geometry.tree;
+        if tree.contains(position) && matches!(self.mode, Mode::Normal | Mode::Files { .. }) {
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                let row = self.geometry.tree_scroll + (mouse.row - tree.y) as usize;
+                if let Some(TreeRow::File { index, .. }) = self.tree().get(row) {
+                    self.mode = Mode::Normal;
+                    self.message = None;
+                    self.open_file(*index);
+                }
+            }
+            return;
+        }
         if self.mode != Mode::Normal {
             return;
         }
         let height = self.geometry.height;
         let panes = self.geometry.panes;
-        let position = Position::new(mouse.column, mouse.row);
         let hit = Pane::ALL
             .into_iter()
             .find(|p| panes[p.index()].contains(position));
@@ -538,6 +572,7 @@ impl App {
                 let text = format!("Theme: {}", self.theme().name);
                 self.notify(Level::Info, text);
             }
+            Action::ToggleFileTree => self.file_tree = !self.file_tree,
             Action::ToggleLayout => {
                 self.layout = match self.layout {
                     LayoutMode::Columns => LayoutMode::Stacked,
