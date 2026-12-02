@@ -15,6 +15,7 @@ use crate::app::{App, FileView, Geometry, Level, Mode, Pane};
 use crate::config::keymap::format_sequence;
 use crate::config::{ColorDepth, IconSet, LayoutMode, Rgb, Theme};
 use crate::core::{HunkKind, HunkStatus};
+use crate::git::blame::relative_time;
 
 /// A theme bound to the terminal's color depth.
 pub struct Palette<'a> {
@@ -287,6 +288,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_title(frame, title, app, &palette, symbols);
     draw_tabs(frame, tabs, app, &palette, symbols);
     draw_status(frame, status, app, &palette, symbols);
+    if app.mode == Mode::Normal {
+        draw_blame(frame, body, app, &palette, symbols);
+    }
 
     match app.mode {
         Mode::Normal => {}
@@ -713,6 +717,77 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App, p: &Palette, symbols: &
     frame.render_widget(Paragraph::new(Line::from(left)).style(bar), left_area);
 }
 
+/// A tooltip under (or above) the cursor row: for the source and the
+/// target line of that row, the commit that last changed it.
+fn draw_blame(frame: &mut Frame, body: Rect, app: &App, p: &Palette, symbols: &Symbols) {
+    let Some(commits) = app.cursor_blame() else {
+        return;
+    };
+    let Some(view) = app.view() else { return };
+    let theme = p.theme;
+    let now = chrono::Utc::now().timestamp();
+    let muted = p.style(theme.muted, theme.surface);
+    let mut lines = Vec::new();
+    for (pane, commit) in [Pane::Source, Pane::Target].into_iter().zip(commits) {
+        let id = pane_identity(app, pane, theme);
+        let label = Span::styled(
+            format!("{:<8}", id.name),
+            p.style(id.color, theme.surface)
+                .add_modifier(Modifier::BOLD),
+        );
+        let Some(commit) = commit else {
+            lines.push(Line::from(vec![
+                label,
+                Span::styled("no line on this row", muted),
+            ]));
+            continue;
+        };
+        lines.push(Line::from(vec![
+            label,
+            Span::styled(
+                commit.short_sha().to_owned(),
+                p.style(theme.accent, theme.surface)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("  {}", commit.author), p.bar()),
+            Span::styled(
+                format!(
+                    "  {} ({})",
+                    commit.author_date(),
+                    relative_time(commit.author_time, now)
+                ),
+                muted,
+            ),
+        ]));
+        lines.push(Line::from(vec![
+            Span::raw(" ".repeat(8)),
+            Span::styled(commit.summary.clone(), p.bar()),
+        ]));
+    }
+
+    // Border and padding take two columns on each side, one row above and below.
+    let content = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+    let width = (content + 4).min(body.width);
+    let height = (lines.len() as u16 + 2).min(body.height);
+    let pane = app.geometry.panes[app.focus.index()];
+    let row = pane.y + view.cursor.saturating_sub(view.scroll) as u16;
+    let y = if row + 1 + height <= body.bottom() {
+        row + 1
+    } else {
+        row.saturating_sub(height).max(body.y)
+    };
+    let x = pane.x.min(body.right().saturating_sub(width));
+    let rect = Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    let title = format!("{}Blame", icon(symbols.info));
+    let inner = framed(frame, rect, title, app, p);
+    frame.render_widget(Paragraph::new(lines).style(p.bar()), inner);
+}
+
 /// Key hints, as many whole ones as fit into `room` columns.
 fn hints<'a>(app: &App, p: &Palette, room: usize) -> Vec<Span<'a>> {
     let theme = p.theme;
@@ -769,6 +844,11 @@ fn popup(
         width,
         height,
     };
+    framed(frame, rect, title, app, p)
+}
+
+/// Clear `rect` and draw a titled box in it; returns the area inside.
+fn framed(frame: &mut Frame, rect: Rect, title: String, app: &App, p: &Palette) -> Rect {
     let theme = p.theme;
     let block = Block::bordered()
         .border_type(border_type(app.config.ui.icons))

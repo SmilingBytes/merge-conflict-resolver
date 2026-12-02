@@ -16,7 +16,7 @@ use crate::action::Action;
 use crate::config::{ColorDepth, Config, Key, LayoutMode, Lookup, Theme};
 use crate::core::text::split_lines;
 use crate::core::{LineRef, MergeSession, Op, OpError, Origin, Side, Snapshot};
-use crate::git::{ConflictEntry, MergeContext, SharedBackend};
+use crate::git::{Blame, CommitInfo, ConflictEntry, MergeContext, SharedBackend};
 use crate::syntax::Language;
 
 pub use view::{FileView, Pane, RowLayout, SaveInfo};
@@ -73,6 +73,8 @@ pub struct Geometry {
 pub struct FileSlot {
     pub entry: ConflictEntry,
     pub view: Option<FileView>,
+    /// Source and target blame, fetched the first time blame is shown.
+    pub blame: Option<[Option<Blame>; 2]>,
 }
 
 const RATIO_SCALE: u16 = 10;
@@ -95,6 +97,8 @@ pub struct App {
     pub layout: LayoutMode,
     /// Relative pane widths (source, result, target).
     pub ratio: [u16; 3],
+    /// Whether the blame bar is shown.
+    pub blame: bool,
 }
 
 impl App {
@@ -111,7 +115,11 @@ impl App {
             backend,
             files: entries
                 .into_iter()
-                .map(|entry| FileSlot { entry, view: None })
+                .map(|entry| FileSlot {
+                    entry,
+                    view: None,
+                    blame: None,
+                })
                 .collect(),
             current: first,
             focus: Pane::Result,
@@ -126,6 +134,7 @@ impl App {
             depth: ColorDepth::resolve(config.ui.color),
             layout: config.ui.layout,
             ratio: config.ui.panel_ratio.map(|r| r * RATIO_SCALE),
+            blame: false,
             config,
         };
         app.open_file(first);
@@ -144,6 +153,25 @@ impl App {
 
     fn view_mut(&mut self) -> Option<&mut FileView> {
         self.files.get_mut(self.current)?.view.as_mut()
+    }
+
+    /// The commits that last changed the source and target lines of the
+    /// cursor row; `None` when blame is hidden. A side without a line on
+    /// that row (or without history) has no commit.
+    pub fn cursor_blame(&self) -> Option<[Option<&CommitInfo>; 2]> {
+        if !self.blame {
+            return None;
+        }
+        let view = self.view()?;
+        let (hunk, offset) = view.rows.locate(view.cursor)?;
+        let sides = self.files[self.current].blame.as_ref()?;
+        Some([Pane::Source, Pane::Target].map(|pane| {
+            let line = view.file_line(pane, hunk, offset)?;
+            sides[side_slot(line.side)]
+                .as_ref()?
+                .line(line.index)
+                .map(|c| &**c)
+        }))
     }
 
     pub fn current_path(&self) -> &str {
@@ -262,6 +290,7 @@ impl App {
             }
         }
         self.current = index;
+        self.load_blame();
     }
 
     fn step_file(&mut self, forward: bool) {
@@ -519,6 +548,10 @@ impl App {
                     format!("Layout: {:?}", self.layout).to_lowercase(),
                 );
             }
+            Action::ToggleBlame => {
+                self.blame = !self.blame;
+                self.load_blame();
+            }
             Action::GrowCenter => self.ratio[1] = (self.ratio[1] + RATIO_STEP).min(80),
             Action::ShrinkCenter => self.ratio[1] = self.ratio[1].saturating_sub(RATIO_STEP).max(4),
             Action::ResetLayout => {
@@ -536,6 +569,25 @@ impl App {
             }
         }
         Effect::None
+    }
+
+    /// Fetch the current file's blame once, when it is first needed.
+    fn load_blame(&mut self) {
+        if !self.blame || self.files[self.current].blame.is_some() {
+            return;
+        }
+        let path = self.current_path().to_owned();
+        let mut errors = Vec::new();
+        let sides = [Side::Source, Side::Target].map(|side| {
+            self.backend.blame(&path, side).unwrap_or_else(|err| {
+                errors.push(err.to_string());
+                None
+            })
+        });
+        self.files[self.current].blame = Some(sides);
+        if let Some(err) = errors.first() {
+            self.notify(Level::Warn, format!("Blame of {path}: {err}"));
+        }
     }
 
     fn with_view(&mut self, f: impl FnOnce(&mut FileView)) {
@@ -862,6 +914,13 @@ fn describe_save(save: SaveInfo) -> String {
         (0, true) => "resolved and staged".to_owned(),
         (0, false) => "resolved, not staged".to_owned(),
         (n, _) => format!("saved with {n} unresolved hunk{}", plural(n)),
+    }
+}
+
+fn side_slot(side: Side) -> usize {
+    match side {
+        Side::Source => 0,
+        Side::Target => 1,
     }
 }
 

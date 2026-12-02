@@ -83,6 +83,7 @@ actions! {
     "View" {
         ToggleTheme => "toggle_theme", "Switch to the next theme";
         ToggleLayout => "toggle_layout", "Switch between column and stacked layout";
+        ToggleBlame => "toggle_blame", "Show who last changed the cursor row on each side, and when";
         GrowCenter => "grow_center", "Widen the result pane";
         ShrinkCenter => "shrink_center", "Narrow the result pane";
         ResetLayout => "reset_layout", "Restore the configured pane sizes";

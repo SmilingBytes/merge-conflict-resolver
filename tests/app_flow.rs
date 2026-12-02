@@ -910,3 +910,71 @@ fn a_file_changed_outside_mcr_since_the_save_is_not_resumed() {
     assert!(app.view().unwrap().last_save.is_none());
     assert!(app.message.is_none());
 }
+
+fn blame_authors(app: &App) -> [Option<String>; 2] {
+    app.cursor_blame()
+        .expect("blame is shown")
+        .map(|c| c.map(|c| c.author.clone()))
+}
+
+#[test]
+fn blame_tooltip_shows_both_sides_of_the_cursor_row_and_toggles() {
+    let repo = TestRepo::conflicted();
+    let mut app = app(&repo);
+    assert!(!screen(&mut app).contains("Blame"));
+
+    // The cursor starts on the conflict: each side changed it.
+    press(&mut app, "g b");
+    assert!(app.blame);
+    assert_eq!(
+        blame_authors(&app),
+        [Some("Grace Feature".into()), Some("Linus Main".into())]
+    );
+    let [source, target] = app.cursor_blame().unwrap().map(|c| c.unwrap().clone());
+    let shown = screen(&mut app);
+    assert!(shown.contains("Blame"));
+    assert!(shown.contains(&format!("SOURCE  {}  Grace Feature", source.short_sha())));
+    assert!(shown.contains(&format!("TARGET  {}  Linus Main", target.short_sha())));
+    assert!(shown.contains(&format!("{} (just now)", source.author_date())));
+    assert!(shown.contains("feature work"));
+    assert!(shown.contains("main work"));
+
+    // Focus does not matter: both sides are always shown.
+    press(&mut app, "h");
+    assert_eq!(
+        blame_authors(&app),
+        [Some("Grace Feature".into()), Some("Linus Main".into())]
+    );
+
+    // The source's second conflict line has no target counterpart.
+    press(&mut app, "j");
+    assert_eq!(blame_authors(&app), [Some("Grace Feature".into()), None]);
+
+    // Unchanged lines blame through to the commit that wrote them.
+    press(&mut app, "j");
+    assert_eq!(
+        blame_authors(&app),
+        [Some("Ada Base".into()), Some("Ada Base".into())]
+    );
+
+    // `zero` exists only on the target side.
+    press(&mut app, "g g");
+    assert_eq!(blame_authors(&app), [None, Some("Linus Main".into())]);
+    assert!(screen(&mut app).contains("no line on this row"));
+
+    press(&mut app, "g b");
+    assert!(!app.blame);
+    assert!(app.cursor_blame().is_none());
+    assert!(!screen(&mut app).contains("Blame"));
+}
+
+#[test]
+fn blame_key_is_configurable() {
+    let repo = TestRepo::conflicted();
+    let config = Config::from_toml("[keys]\ntoggle_blame = \"ctrl-g\"").unwrap();
+    let mut app = app_with(&repo, config);
+    press(&mut app, "g b");
+    assert!(!app.blame);
+    press(&mut app, "ctrl-g");
+    assert!(app.blame);
+}
